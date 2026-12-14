@@ -62,12 +62,12 @@ def eval_segments(df_val, y_pred, top25_mask, tau=0.75):
 
 def cluster_bootstrap_nv_diff(y_true, pred_a, pred_b, cluster_ids, tau=0.75, n_boot=500, seed=42):
     """Бутстреп по магазинам для относительной разницы NV модели B и модели A, в %.
-    negative value means model B has LOWER Newsvendor loss (better) than A.
+    Отрицательное значение: у модели B потери меньше.
     """
     loss_a = newsvendor_per_row(y_true, pred_a, tau=tau)
     loss_b = newsvendor_per_row(y_true, pred_b, tau=tau)
     df = pd.DataFrame({"c": cluster_ids, "a": loss_a, "b": loss_b})
-    grp = df.groupby("c", sort=False).agg(sa=("a", "sum"), sb=("b", "sum"), n=("a", "size"))
+    grp = df.groupby("c", sort=False).agg(sa=("a", "sum"), sb=("b", "sum"))
     sa = grp["sa"].to_numpy()
     sb = grp["sb"].to_numpy()
     n_c = len(sa)

@@ -82,13 +82,13 @@ oof_cm_all = np.concatenate(oof_cm_all)
 _, k_lm_all = calibrate_shift_scale(oof_y, oof_lm_all, tau=TAU)
 _, k_lm_s1 = calibrate_shift_scale(oof_y, oof_lm_s1, tau=TAU)
 _, k_cm_all = calibrate_shift_scale(oof_y, oof_cm_all, tau=TAU)
-print(f"OOF-calibrated k*: LGB_MSE_all={k_lm_all:.4f}, LGB_MSE_s1={k_lm_s1:.4f}, CB_RMSE_all={k_cm_all:.4f}")
+print("k:", round(k_lm_all, 4), round(k_lm_s1, 4), round(k_cm_all, 4))
 
 # веса бленда по OOF
 M_oof = np.vstack([oof_lq, oof_cq, oof_lm_all * k_lm_all, oof_lm_s1 * k_lm_s1, oof_cm_all * k_cm_all])
 names_h = ["LGB_Q75", "CB_Q75", "LGB_MSE_all*k", "LGB_MSE_s1*k", "CB_RMSE_all*k"]
 for nm, row in zip(names_h, M_oof):
-    print(f"  OOF {nm:15s}: NV={newsvendor_loss(oof_y, row, tau=TAU):.5f}")
+    print(nm, round(newsvendor_loss(oof_y, row, tau=TAU), 5))
 
 def obj_h(raw_w):
     w = np.exp(raw_w); w /= w.sum()
@@ -96,7 +96,7 @@ def obj_h(raw_w):
 
 rw = minimize(obj_h, x0=np.zeros(5), method="Nelder-Mead", options={"maxiter": 1000})
 wh = np.exp(rw.x); wh = (wh / wh.sum())
-print("Optimal OOF Hybrid weights:", {n: round(float(w), 3) for n, w in zip(names_h, wh)}, f"OOF NV={newsvendor_loss(oof_y, wh @ M_oof, tau=TAU):.5f}")
+print("веса:", dict(zip(names_h, np.round(wh, 3))), "OOF NV:", round(newsvendor_loss(oof_y, wh @ M_oof, tau=TAU), 5))
 
 # проверка на val_main
 tr_s1_m = tr_main[tr_main["stock_hour6_22_cnt"] == 0]
@@ -126,7 +126,7 @@ cands = [
     ("Quantile Blend (LGB + CB)", p_qblend),
     ("Hybrid OOF Blend (Quantile + Scaled MSE)", p_hybrid),
 ]
-print("\n=== val_main results ===")
+print("\nval_main")
 y_vc = va_main.loc[clean_m, "sale_amount"].to_numpy(dtype=np.float64)
 st_vc = va_main.loc[clean_m, "store_id"].to_numpy()
 top_vc = top25_main[clean_m]
@@ -134,16 +134,16 @@ hyb_summary = []
 for nm, pr in cands:
     mm = eval_segments(va_main, pr, top25_main, tau=TAU)
     hyb_summary.append({"model": nm, **mm})
-    print(f"  {nm:42s} | NV={mm['NV_clean']:.4f} | Top25={mm['NV_top25_so']:.4f} | RMSE={mm['RMSE_clean']:.4f} | WAPE={mm['WAPE_clean_%']:.2f}% | WPE={mm['WPE_clean_%']:+.2f}%")
+    print(nm, round(mm["NV_clean"], 4), round(mm["NV_top25_so"], 4), round(mm["WAPE_clean_%"], 2))
 
 b_hyb_vs_qb = cluster_bootstrap_nv_diff(y_vc, p_qblend[clean_m], p_hybrid[clean_m], st_vc, tau=TAU)
 b_hyb_vs_ms = cluster_bootstrap_nv_diff(y_vc, (p_lm_a_m * k_lm_all)[clean_m], p_hybrid[clean_m], st_vc, tau=TAU)
 b_hyb_vs_b0 = cluster_bootstrap_nv_diff(y_vc, va_main.loc[clean_m, "rolling_mean_7"].to_numpy(), p_hybrid[clean_m], st_vc, tau=TAU)
 b_hyb_vs_b0_top = cluster_bootstrap_nv_diff(y_vc[top_vc], va_main.loc[clean_m, "rolling_mean_7"].to_numpy()[top_vc], p_hybrid[clean_m][top_vc], st_vc[top_vc], tau=TAU)
-print("Boot Hybrid vs Quantile Blend:", b_hyb_vs_qb)
-print("Boot Hybrid vs LGB MSE*k_oof: ", b_hyb_vs_ms)
-print("Boot Hybrid vs B0 (ALL):      ", b_hyb_vs_b0)
-print("Boot Hybrid vs B0 (TOP-25%):  ", b_hyb_vs_b0_top)
+print("бленд к квантильному бленду:", b_hyb_vs_qb)
+print("бленд к LightGBM MSE * k:", b_hyb_vs_ms)
+print("бленд к B0:", b_hyb_vs_b0)
+print("бленд к B0, топ-25%:", b_hyb_vs_b0_top)
 
 res["hybrid_experiment"] = {
     "oof_k_multipliers": {"lgb_mse_all": k_lm_all, "lgb_mse_s1": k_lm_s1, "cb_rmse_all": k_cm_all},
@@ -160,4 +160,4 @@ Path("results/stage3_results.json").write_text(json.dumps(res, ensure_ascii=Fals
 bp["hybrid_k_multipliers"] = {"lgb_mse_all": k_lm_all, "lgb_mse_s1": k_lm_s1, "cb_rmse_all": k_cm_all}
 bp["hybrid_oof_weights"] = {n: float(w) for n, w in zip(names_h, wh)}
 Path("results/best_params.json").write_text(json.dumps(bp, ensure_ascii=False, indent=2))
-print(f"Done in {time.time()-t0:.1f}s")
+print("готово за", round(time.time() - t0), "c")

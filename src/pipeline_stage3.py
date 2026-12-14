@@ -409,7 +409,7 @@ def main():
     # первые 14 дней уходят на прогрев лагов
     warmup_cutoff = df_feat["dt"].min() + pd.Timedelta(days=14)
     df_mod = df_feat[df_feat["dt"] >= warmup_cutoff].copy().reset_index(drop=True)
-    print(f"Modeling rows after 14d warmup ({warmup_cutoff.date()}..{df_mod['dt'].max().date()}): {len(df_mod)}")
+    print("строк после прогрева:", len(df_mod))
 
     # 3 фолда expanding CV и валидационная неделя (последние 7 дней train.parquet); eval.parquet не трогаем
     cv_folds = [
@@ -426,19 +426,18 @@ def main():
         top25, thr = get_top25_mask(tr, va)
         return tr, va, top25, thr
 
-    print("\n=== Preparing 3 CV folds + main validation split ===")
+    print("\nфолды CV и val_main")
     cv_data = []
     for name, te_d, vs_d, ve_d in cv_folds:
         tr_f, va_f, top_f, thr_f = slice_split(te_d, vs_d, ve_d)
         cv_data.append((name, tr_f, va_f, top_f))
-        print(f"  {name}: train={len(tr_f)} (..{te_d}) | val={len(va_f)} ({vs_d}..{ve_d}) | clean_val={(va_f['stock_hour6_22_cnt']==0).sum()}")
+        print(name, len(tr_f), len(va_f), (va_f["stock_hour6_22_cnt"] == 0).sum())
 
     tr_main, va_main, top25_main, so_thr_main = slice_split(main_tr_end, main_va_start, main_va_end)
     clean_mask_main = (va_main["stock_hour6_22_cnt"].to_numpy() == 0)
-    print(f"  MAIN:  train={len(tr_main)} (..{main_tr_end}) | val_main={len(va_main)} ({main_va_start}..{main_va_end}) | clean_val={clean_mask_main.sum()} | top25_so_thr={so_thr_main:.3f}")
+    print("main", len(tr_main), len(va_main), clean_mask_main.sum(), round(so_thr_main, 3))
 
     results["splits"] = {
-        "eval_parquet_touched": False,
         "warmup_start": str(warmup_cutoff.date()),
         "train_main_rows": int(len(tr_main)),
         "train_main_dates": f"{tr_main['dt'].min().date()} .. {tr_main['dt'].max().date()}",
@@ -453,10 +452,8 @@ def main():
     blocks = get_feature_blocks()
     f_all = blocks["F0"] + blocks["F1"] + blocks["F2"] + blocks["F3"] + blocks["F4"] + blocks["F5"]
 
-    # ============================================================
     # 1. аномалии (без stock_hour6_22_cnt в признаках)
-    # ============================================================
-    print("\n=== 1. W12 Anomaly Re-Check (strictly without stockout leakage) ===")
+    print("\n1. аномалии")
     # IQR внутри каждого ряда
     q = tr_main.groupby(["store_id", "product_id"])["sale_amount"].quantile([0.25, 0.75]).unstack()
     iqr_hi = q[0.75] + 1.5 * (q[0.75] - q[0.25])
@@ -505,10 +502,8 @@ def main():
     }
     print(pd.DataFrame(w12_rows)[["variant", "removed_%", "NV_clean", "NV_promo", "NV_top5_peaks", "WAPE_clean_%"]].to_string(index=False))
 
-    # ============================================================
     # 2. добавляем блоки признаков по одному
-    # ============================================================
-    print("\n=== 2. Stepwise Feature Engineering Ablation (F0 -> F5 + Weather Ablation) ===")
+    print("\n2. блоки признаков")
     fe_steps = [
         ("F0: Base (Stage 2, 22 feat)", blocks["F0"]),
         ("F0+F1: +Cyclic calendar", blocks["F0"] + blocks["F1"]),
@@ -530,10 +525,8 @@ def main():
     results["fe_ablation"] = fe_table
     print(pd.DataFrame(fe_table)[["step", "n_features", "CV3_NV_clean", "NV_clean", "NV_top25_so", "WAPE_clean_%"]].to_string(index=False))
 
-    # ============================================================
     # 3. отбор признаков: критерии считаем на Fold2, вариант выбираем по Fold3
-    # ============================================================
-    print("\n=== 3. Feature Selection (fit on Fold2, chosen on unseen Fold3, verified on val_main) ===")
+    print("\n3. отбор признаков")
     stds = tr_main[f_all].std()
     zero_var = list(stds[stds < 1e-8].index)
 
@@ -632,14 +625,14 @@ def main():
         f3_nv = eval_segments(va_f3, pf3, top_f3, tau=TAU)["NV_clean"]
         _, pm = fit_lgb(tr_main, va_main, cols, objective="quantile", alpha=TAU)
         mm = eval_segments(va_main, pm, top25_main, tau=TAU)
-        fs_table.append({"strategy": name, "n_features": len(cols), "Unseen_Fold3_NV": float(f3_nv), **mm})
+        fs_table.append({"strategy": name, "n_features": len(cols), "Fold3_NV": float(f3_nv), **mm})
 
     # лучший набор по NV на Fold3
-    best_fs_row = min(fs_table, key=lambda r: (round(r["Unseen_Fold3_NV"], 5), r["n_features"]))
+    best_fs_row = min(fs_table, key=lambda r: (round(r["Fold3_NV"], 5), r["n_features"]))
     best_fs_name = best_fs_row["strategy"]
     SELECTED_FEATURES = dict(fs_candidates)[best_fs_name]
-    print(f"Selected feature set (on unseen Fold3): {best_fs_name} ({len(SELECTED_FEATURES)} features)")
-    print(pd.DataFrame(fs_table)[["strategy", "n_features", "Unseen_Fold3_NV", "NV_clean", "NV_top25_so", "WAPE_clean_%"]].to_string(index=False))
+    print("выбран набор:", best_fs_name, len(SELECTED_FEATURES))
+    print(pd.DataFrame(fs_table)[["strategy", "n_features", "Fold3_NV", "NV_clean", "NV_top25_so", "WAPE_clean_%"]].to_string(index=False))
 
     results["feature_selection"] = {
         "zero_var": zero_var,
@@ -657,10 +650,8 @@ def main():
         "selected_features": SELECTED_FEATURES,
     }
 
-    # ============================================================
     # 4. обработка дней с дефицитом в обучении
-    # ============================================================
-    print("\n=== 4. Stockout Treatment Experiments in Train (Quantile 0.75 & MSE) ===")
+    print("\n4. дни с дефицитом")
     hs_tr_idx = tr_main["_orig_idx"].to_numpy()
     W_in_main = compute_hourly_recovery_weights(tr_main, aux["hs_6_22"][hs_tr_idx], aux["hsale_6_22"][hs_tr_idx])
     so_cnt_tr = tr_main["stock_hour6_22_cnt"].to_numpy()
@@ -719,7 +710,7 @@ def main():
         f3_so_scores[k] = eval_segments(va_f3, pf, top_f3, tau=TAU)["NV_clean"]
     best_so_key = min(f3_so_scores, key=f3_so_scores.get)
     results["stockout_cv_choice"] = {"fold3_scores": f3_so_scores, "chosen": best_so_key}
-    print("Stockout strategy chosen on Fold3 CV:", best_so_key, f3_so_scores)
+    print("выбран вариант по Fold3:", best_so_key, f3_so_scores)
 
     def apply_so_policy(df_in, key):
         so_c = df_in["stock_hour6_22_cnt"].to_numpy()
@@ -743,10 +734,8 @@ def main():
             return df_in, "sale_amount", np.where(so_c == 0, 1.0, 0.30)
         return df_in, "sale_amount", None
 
-    # ============================================================
     # 5. сравнение моделей разных классов
-    # ============================================================
-    print("\n=== 5. Comparing 4+ Model Classes on val_main ===")
+    print("\n5. модели")
     model_rows = []
     val_preds = {}
 
@@ -754,7 +743,7 @@ def main():
         mm = eval_segments(va_main, pred, top25_main, tau=TAU)
         model_rows.append({"family": family, "model": name, **mm, "notes": notes})
         val_preds[name] = np.maximum(0.0, np.asarray(pred, dtype=np.float64))
-        print(f"  [{family:10s}] {name:38s} | NV={mm['NV_clean']:.4f} | Top25={mm['NV_top25_so']:.4f} | RMSE={mm['RMSE_clean']:.4f} | WAPE={mm['WAPE_clean_%']:.2f}% | WPE={mm['WPE_clean_%']:+.2f}%")
+        print(family, name, round(mm["NV_clean"], 4), round(mm["WAPE_clean_%"], 2))
 
     # бейзлайны без ML
     record_model("Baseline", "Naive lag_7", va_main["lag_7"].to_numpy(), "Same weekday last week")
@@ -886,10 +875,8 @@ def main():
               verbose=False)
     record_model("GBDT", "XGBoost (Quantile 0.75, default)", xgb_q.predict(xgb_va), f"hist + native cats + {best_so_key}")
 
-    # ============================================================
     # 6. Optuna на expanding CV (val_main не используется)
-    # ============================================================
-    print("\n=== 6. Optuna Hyperparameter Tuning on Expanding CV ===")
+    print("\n6. Optuna")
     cv_so_prepared = []
     for name, tr_f, va_f, top_f in cv_data:
         dft, yc, sw = apply_so_policy(tr_f, best_so_key)
@@ -920,7 +907,7 @@ def main():
     study_lgb = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=RANDOM_STATE))
     study_lgb.optimize(obj_lgb, n_trials=16, show_progress_bar=False)
     best_lgb_params = {**study_lgb.best_params, "n_estimators": 1200}
-    print(f"  Optuna LightGBM best CV3 NV={study_lgb.best_value:.5f} | params={study_lgb.best_params}")
+    print("LightGBM", study_lgb.best_value, study_lgb.best_params)
 
     m_lgb_tuned, p_lgb_tuned = fit_lgb(tr_best_so, va_main, SELECTED_FEATURES, objective="quantile", alpha=TAU, params=best_lgb_params, sample_weight=sw_so, y_col=ycol_so)
     record_model("GBDT-Tuned", "LightGBM (Quantile 0.75, Optuna)", p_lgb_tuned, f"best_iter={m_lgb_tuned.best_iteration_}")
@@ -958,7 +945,7 @@ def main():
     study_xgb = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=RANDOM_STATE + 1))
     study_xgb.optimize(obj_xgb, n_trials=12, show_progress_bar=False)
     best_xgb_params = study_xgb.best_params
-    print(f"  Optuna XGBoost  best CV3 NV={study_xgb.best_value:.5f} | params={best_xgb_params}")
+    print("XGBoost", study_xgb.best_value, best_xgb_params)
 
     m_xgb_tuned = xgb.XGBRegressor(
         objective="reg:quantileerror", quantile_alpha=TAU, n_estimators=1200,
@@ -1007,7 +994,7 @@ def main():
     study_cb = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=RANDOM_STATE + 2))
     study_cb.optimize(obj_cb, n_trials=6, show_progress_bar=False)
     best_cb_params = study_cb.best_params
-    print(f"  Optuna CatBoost best CV2 NV={study_cb.best_value:.5f} | params={best_cb_params}")
+    print("CatBoost", study_cb.best_value, best_cb_params)
 
     m_cb_tuned = CatBoostRegressor(
         loss_function=f"Quantile:alpha={TAU}", iterations=1000,
@@ -1019,10 +1006,8 @@ def main():
     p_cb_tuned = np.maximum(0.0, m_cb_tuned.predict(cb_va))
     record_model("GBDT-Tuned", "CatBoost (Quantile 0.75, Optuna)", p_cb_tuned, f"best_iter={m_cb_tuned.get_best_iteration()}")
 
-    # ============================================================
     # 7. бленд, веса подбираем по OOF прогнозам трёх фолдов
-    # ============================================================
-    print("\n=== 7. OOF Blending (weights learned on 3-Fold CV, tested on val_main) ===")
+    print("\n7. бленд")
     oof_y, oof_lgb, oof_xgb, oof_cb = [], [], [], []
     for (Xt_x, yt_x, sw_x, Xv_x, vaf, _, ec), (_, dft, yc, sw, _, _) in zip(xgb_cv_cache, cv_so_prepared):
         oof_y.append(vaf.loc[ec, "sale_amount"].to_numpy(dtype=np.float64))
@@ -1068,7 +1053,7 @@ def main():
     res_w = minimize(blend_obj, x0=[0.0, 0.0, 0.0], method="Nelder-Mead")
     w_opt = np.exp(res_w.x)
     w_opt = (w_opt / w_opt.sum()).tolist()
-    print(f"  Optimal OOF blend weights (LGB/XGB/CB): {[round(x, 3) for x in w_opt]}")
+    print("веса LGB, XGB, CB:", [round(x, 3) for x in w_opt])
 
     p_blend = w_opt[0] * p_lgb_tuned + w_opt[1] * p_xgb_tuned + w_opt[2] * p_cb_tuned
     record_model("Ensemble", "Blend (LGB + XGB + CB, OOF weights)", p_blend, f"w={[round(x, 2) for x in w_opt]}")
@@ -1076,10 +1061,8 @@ def main():
     p_blend2 = 0.5 * p_lgb_tuned + 0.5 * p_cb_tuned
     record_model("Ensemble", "Equal Blend (50% LGB + 50% CB)", p_blend2, "Simple equal weights")
 
-    # ============================================================
     # 8. бутстреп, кривая обучения, чувствительность к tau
-    # ============================================================
-    print("\n=== 8. Bootstrap CIs, Learning Curve & Tau Sensitivity ===")
+    print("\n8. бутстреп, кривая обучения, tau")
     y_vc = va_main.loc[clean_mask_main, "sale_amount"].to_numpy(dtype=np.float64)
     st_vc = va_main.loc[clean_mask_main, "store_id"].to_numpy()
     top_vc = top25_main[clean_mask_main]
@@ -1107,7 +1090,7 @@ def main():
         "best_vs_B0_top25_so": cluster_bootstrap_nv_diff(y_vc[top_vc], val_preds["Rolling mean 7d (B0)"][clean_mask_main][top_vc], best_overall_pred[clean_mask_main][top_vc], st_vc[top_vc], tau=TAU),
     }
     for k, v in bootstraps.items():
-        print(f"  Boot {k:28s}: {v['point_rel_%']:+.2f}%  95% CI [{v['ci95_lo_%']:+.2f}%, {v['ci95_hi_%']:+.2f}%] sig={v['significant']}")
+        print(k, round(v["point_rel_%"], 2), round(v["ci95_lo_%"], 2), round(v["ci95_hi_%"], 2))
 
     # кривая обучения: последние 20..100% дней train
     lc_rows = []
@@ -1187,8 +1170,8 @@ def main():
     pd.DataFrame(xgb_trials_log).to_csv(OUT_DIR / "optuna_xgb_trials.csv", index=False)
     pd.DataFrame(cb_trials_log).to_csv(OUT_DIR / "optuna_cb_trials.csv", index=False)
 
-    print(f"\nALL STAGE 3 EXPERIMENTS FINISHED in {results['runtime_sec']:.1f}s!")
-    print(f"Winner overall: {best_overall_name} | Best single: {best_single_name}")
+    print("готово за", round(results["runtime_sec"]), "c")
+    print("лучшая модель:", best_overall_name, "| лучшая одиночная:", best_single_name)
 
 
 if __name__ == "__main__":
