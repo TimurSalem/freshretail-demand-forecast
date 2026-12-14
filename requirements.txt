@@ -1,0 +1,14 @@
+numpy>=1.24
+pandas>=2.0
+pyarrow>=14.0
+scikit-learn>=1.4
+scipy>=1.11
+lightgbm>=4.3
+xgboost>=2.0
+catboost>=1.2
+optuna>=3.6
+shap>=0.45
+lime>=0.2
+huggingface_hub>=0.22
+matplotlib>=3.8
+seaborn>=0.13
